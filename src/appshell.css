@@ -104,8 +104,9 @@
 .read .bib ol { padding-left: 1.4em; margin: 0; }
 .read .bib li { margin: .4em 0; font-size: .9em; color: var(--fg-muted); line-height: 1.5; }
 
-.center > .crumbs, .center > .titlebar, .center > .read, .center > .editor { max-width: var(--readmax, 34em); margin-left: auto; margin-right: auto; }
-.center > .crumbs, .center > .titlebar { width: 100%; }
+/* full reading width, so a short note's read view or editor neither shrinks to its longest line (and sits
+   centred under the title) nor widens while typing */
+.center > .crumbs, .center > .titlebar, .center > .read, .center > .editor { width: 100%; max-width: var(--readmax, 34em); margin-left: auto; margin-right: auto; }
 /* focus mode caps the measure (--focusmax: 40em, which narrows middle; comfy keeps its own width; set in App.svelte) */
 .shell.focus .center > :is(.crumbs, .titlebar, .read, .editor) { max-width: min(var(--readmax, 34em), var(--focusmax, 40em)); }
 .savebanner { flex: none; background: color-mix(in srgb, var(--accent) 14%, var(--surface)); border-bottom: 1px solid var(--accent); color: var(--fg-bright); font-family: var(--sans); font-size: 13px; padding: .5rem clamp(.7rem, 2vw, 1.2rem); }

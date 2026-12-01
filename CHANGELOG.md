@@ -2,6 +2,13 @@
 
 Release notes are drawn from the section for each version.
 
+## [Unreleased]
+
+- The faint mark in the editor now sits level with the line being written at every view zoom. At the default 108 % zoom it was drawn below the caret, further below the lower the caret was in the note.
+- The faint mark no longer drops one line when the caret is at the end of a wrapped line after a space, for example after pressing End or typing a space where the line wraps.
+- In Write mode the editor now spans the full reading width. On a short note it was narrower than the title and shifted sideways while you typed.
+- In the reading view a short note now starts under its title. It was centred in a column only as wide as its longest line.
+
 ## [3.0.1] - 2026-12-01
 
 - New notes open with the title selected. Type a title and press Enter to start writing.

@@ -9,6 +9,7 @@
   import { tags as hlTags } from '@lezer/highlight';
 
   import { importKind } from './importflow.js';
+  import { caretSide, markTop } from './faintmark.js';
   let { value = '', onchange, resemble = null, oncite = null, onimage = null, onmode = null, onimport = null, shouldFocus = () => true } = $props();
   // markers this editor treats as interchangeable list/quote prefixes, so a toolbar
   // button converts one into another instead of stacking or half-stripping it
@@ -89,10 +90,12 @@
     let para = ''; for (let n = a; n <= b; n++) para += doc.line(n).text + '\n';
     const m = resemble(para);
     if (m) {
-      const coords = view.coordsAtPos(head);
+      // measure on the side of a soft wrap the caret is painted on, not always the start of the next row
+      const coords = view.coordsAtPos(head, caretSide(view.state.selection.main.assoc));
       if (!coords) { hint = null; return; }   // can't align the mark this cycle — don't show it stale
       const host = (wrapEl || el).getBoundingClientRect();
-      hintTop = Math.max(2, coords.top - host.top);
+      // client px are zoomed (view zoom) while `top` is in CSS px; view.scaleY is CodeMirror's measured ratio
+      hintTop = markTop(coords.top, host.top, view.scaleY);
       hint = m;
     } else hint = null;
   }
