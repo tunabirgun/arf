@@ -2,7 +2,7 @@
 
 Release notes are drawn from the section for each version.
 
-## [Unreleased]
+## [3.0.2] - 2026-12-01
 
 - The faint mark in the editor now sits level with the line being written at every view zoom. At the default 108 % zoom it was drawn below the caret, further below the lower the caret was in the note.
 - The faint mark no longer drops one line when the caret is at the end of a wrapped line after a space, for example after pressing End or typing a space where the line wraps.

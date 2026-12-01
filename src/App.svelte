@@ -29,7 +29,7 @@
 
   const IS_MAC = /Mac|iPhone|iPad|iPod/.test((navigator.platform || '') + ' ' + (navigator.userAgent || ''));
   const MOD = IS_MAC ? '⌘' : 'Ctrl';
-  const APP_VERSION = '3.0.1';   // keep in sync with package.json / tauri.conf.json / Cargo.toml
+  const APP_VERSION = '3.0.2';   // keep in sync with package.json / tauri.conf.json / Cargo.toml
 
   // Material tier: Linux defaults to the opaque "flat" tier (WebKitGTK backdrop-filter is unreliable
   // before 2.46). A ?material= query param or arf-material localStorage overrides it, so CI can exercise

@@ -1,6 +1,6 @@
 [package]
 name = "arf"
-version = "3.0.1"
+version = "3.0.2"
 description = "Arf — a second brain for scientists"
 license = "MIT"
 authors = ["Tuna Birgun"]
