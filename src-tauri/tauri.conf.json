@@ -36,7 +36,7 @@
       "../public/fonts/OFL-KaTeX.txt": "licenses/KaTeX-fonts.txt"
     },
     "category": "Productivity",
-    "shortDescription": "A second brain for scientists",
+    "shortDescription": "A quiet place for linked thoughts",
     "longDescription": "Arf is a local-first second brain for scientists and coders: notes, bidirectional links, a knowledge graph, and a private on-device machine that suggests connections.",
     "icon": [
       "icons/32x32.png",

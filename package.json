@@ -3,7 +3,7 @@
   "private": true,
   "version": "3.0.2",
   "type": "module",
-  "description": "Arf — a second brain for scientists. Native desktop app (Tauri 2 + Svelte 5).",
+  "description": "Arf — a quiet place for linked thoughts. Native desktop app (Tauri 2 + Svelte 5).",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
