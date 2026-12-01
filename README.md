@@ -18,7 +18,7 @@ Already have notes or references? Open **Settings → Import and export** to imp
 
 Related-note suggestions are optional. Under **Settings → Connection suggestions**, choose a model to download from Hugging Face. Arf runs it on your device and verifies the runtime downloaded from jsDelivr against hashes recorded at build time. Reference searches and document retrieval contact their respective sources. If you put your vault in a third-party sync folder, that provider synchronizes its contents. The model cards describe the English and multilingual options. [ArfLLM](https://huggingface.co/tunabirgun/ArfLLM) · [ArfLLM_Multi](https://huggingface.co/tunabirgun/ArfLLM_Multi)
 
-Use **Export .arf** for an Arf backup with notes, folders, Library records and reader highlights. Version 3.0.1 also includes attached reference files from the desktop vault. Earlier backups can contain just the file paths, so keep the original attachments when migrating. **Export as ZIP** produces Markdown and reference files for other tools. [Backup and sync guide](https://tunabirgun.com/arf/data.html)
+Use **Export .arf** for an Arf backup with notes, folders, Library records and reader highlights. Version 3.0.1 also includes attached reference files from the desktop vault. Earlier backups can contain just the file paths, so keep the original attachments when migrating. **Export as ZIP** produces Markdown and reference files for other tools. [Backup and sync guide](https://tunabirgun.com/arf/data)
 
 ## Build from source
 
