@@ -4,7 +4,7 @@ A quiet place for linked thoughts.
 
 Arf is a desktop Markdown notebook for research and writing. Keep a paper open beside your draft, link related notes with `[[wikilinks]]`, and explore those connections in a graph. Notes live in a folder you choose.
 
-[Download for Windows, macOS or Linux](https://github.com/tunabirgun/arf/releases/latest) · [User guide](https://tunabirgun.com/arf) · [Changelog](CHANGELOG.md)
+[Download for Windows, macOS or Linux](https://github.com/tunabirgun/arf/releases/latest) · [User guide](https://tunabirgun.com/arf) · [Watch the film](https://www.youtube.com/watch?v=wfY2Gz6dfq0) · [Changelog](CHANGELOG.md)
 
 ![Arf note, references and graph](screenshot.png)
 
