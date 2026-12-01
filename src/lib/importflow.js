@@ -97,6 +97,15 @@ function outsideCode(text, fn) {
     return line.split(/(`[^`]*`)/).map((seg, i) => (i % 2 ? seg : fn(seg))).join('');
   }).join('\n');
 }
+
+export function mapVaultImageSources(body, callback) {
+  return outsideCode(body, (segment) => segment.replace(/(!\[[^\]]*\]\()(<[^>]*>|[^)\s]+)(?=(?:\s+"[^"]*")?\))/g, (match, open, raw) => {
+    const src = decode(raw.replace(/^<|>$/g, '')).replace(/\\/g, '/');
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(src)) return match;
+    const path = resolvePath(src);
+    return path ? open + (callback(path) ?? raw) : match;
+  }));
+}
 // a citekey rename map applied after another: old -> final key, dropping keys that end where they began.
 // A key the first stage produced by renaming never stood in the notes, so it is not a source key itself.
 export function composeKeyMaps(first, second) {
@@ -150,14 +159,14 @@ export function planImport(existing, incoming) {
   return { notes, added, merged, unchanged };
 }
 
-// Vault-relative files an export should carry: images the notes link under attachments/images/ (decoded
+// Vault-relative files an export should carry: images the notes link under attachments/ (decoded
 // link paths) and each reference's attachment. Sorted, de-duplicated, never outside attachments/.
 export function attachmentPaths(notes, refs) {
   const out = new Set();
   const ok = (p) => { const r = resolvePath(String(p || '').replace(/\\/g, '/')); if (r && /^attachments\//.test(r)) out.add(r); };
   for (const n of notes || []) {
-    if (!n.body || n.body.indexOf(STORE_PREFIX) < 0) continue;
-    outsideCode(n.body, (s) => { s.replace(/!\[[^\]]*\]\((<[^>]*>|[^)\s]+)/g, (m, src) => { ok(decode(src.replace(/^<|>$/g, ''))); return m; }); return s; });
+    if (!n.body?.includes('attachments/')) continue;
+    mapVaultImageSources(n.body, (path) => { if (path.startsWith('attachments/')) out.add(path); });
   }
   for (const r of refs || []) if (r && r.attachment && r.attachment.path) ok(r.attachment.path);
   return [...out].sort();

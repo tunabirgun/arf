@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { buildBundle, readBundle, normalizeNotes, mergeFolders, mergeRefs, mergeHls } from '../../src/lib/workspace.js';
+import { buildBundle, readBundle, normalizeNotes, mergeFolders, mergeRefs, mergeHls, collectWorkspaceAttachments, restoreWorkspaceRefs } from '../../src/lib/workspace.js';
+import { TauriBackend } from '../../src/lib/vaultadapter.js';
 
 describe('buildBundle', () => {
   it('produces the versioned bundle envelope', () => {
@@ -21,6 +22,71 @@ describe('buildBundle', () => {
     const b = buildBundle([{ id: 'a', updated: 'u', _stamped: true }], [], [], '2.1.0', 'x');
     expect(b.notes).toEqual([{ id: 'a', updated: 'u' }]);
     expect('_stamped' in normalizeNotes([{ id: 'a', _stamped: true }], new Map(), () => 'n')[0]).toBe(false);
+  });
+  it('serializes the attached reference file bytes in the portable bundle', () => {
+    const path = 'attachments/source.pdf';
+    const refs = [{ id: 'r', attachment: { path, kind: 'pdf' } }];
+    const b = buildBundle([], [], refs, '3.0.0', 'x', [], {}, [{ path, base64: 'AP9A' }]);
+    expect(readBundle(JSON.stringify(b)).attachments).toEqual([{ path, base64: 'AP9A' }]);
+  });
+});
+
+describe('workspace reference attachments', () => {
+  const path = 'attachments/source.pdf';
+  const ref = { id: 'source', authors: [], attachment: { path, name: 'Source.pdf', kind: 'pdf' } };
+  const bytes = Uint8Array.from({ length: 102403 }, (_, index) => index % 256);
+  function vault(files = new Map()) {
+    return new TauriBackend('vault', {
+      readFile: async (name) => files.get(name),
+      exists: async (name) => files.has(name),
+      mkdir: async () => {},
+      writeFile: async (name, data, options) => {
+        expect(options).toEqual({ createNew: true });
+        if (files.has(name)) throw new Error('File exists');
+        files.set(name, data);
+      },
+    });
+  }
+
+  it('packs and restores the original bytes and reference metadata', async () => {
+    const exported = await collectWorkspaceAttachments([ref], vault(new Map([['vault/' + path, bytes]])));
+    expect(exported.skipped).toBe(0);
+    const bundle = readBundle(JSON.stringify(buildBundle([], [], [ref], '3.0.0', 'x', [], {}, exported.attachments)));
+    const destination = vault();
+    const result = await restoreWorkspaceRefs([], bundle.refs, bundle.attachments, destination);
+    expect(result).toEqual({ refs: [ref], restored: 1, skipped: 0 });
+    expect(await destination.readBinary(path)).toEqual(bytes);
+  });
+
+  it('retains conflicting files and reuses its restored copy on an identical re-import', async () => {
+    const original = new Uint8Array([1, 2, 3]);
+    const disk = new Map([['vault/' + path, original]]);
+    const destination = vault(disk);
+    const other = { id: 'other', attachment: { path: 'attachments/SOURCE.PDF' } };
+    const files = [{ path, base64: 'AP9A' }];
+    const result = await restoreWorkspaceRefs([other], [ref], files, destination);
+    const restored = result.refs[0];
+    expect(restored.attachment.path).toBe('attachments/source-2.pdf');
+    expect(await destination.readBinary(path)).toEqual(original);
+    expect(await destination.readBinary(restored.attachment.path)).toEqual(new Uint8Array([0, 255, 64]));
+    expect(await restoreWorkspaceRefs([other, restored], [ref], files, destination)).toEqual(result);
+    expect(disk.size).toBe(2);
+  });
+
+  it('reports an unreadable export file and keeps local attachments on incomplete imports', async () => {
+    expect(await collectWorkspaceAttachments([ref], vault())).toEqual({ attachments: [], skipped: 1 });
+    const local = { ...ref, attachment: { ...ref.attachment, path: 'attachments/local.pdf' } };
+    const result = await restoreWorkspaceRefs([local], [ref], undefined, vault());
+    expect(result).toEqual({ refs: [local], restored: 0, skipped: 1 });
+    const browser = await restoreWorkspaceRefs([], [ref], [{ path, base64: 'AP9A' }], null);
+    expect(browser).toEqual({ refs: [{ ...ref, attachment: undefined }], restored: 0, skipped: 1 });
+  });
+
+  it('reports a failed disk write without adopting an unrestored source path', async () => {
+    const destination = vault();
+    destination.fs.writeFile = async () => { throw new Error('Write failed'); };
+    const result = await restoreWorkspaceRefs([], [ref], [{ path, base64: 'AP9A' }], destination);
+    expect(result).toEqual({ refs: [{ ...ref, attachment: undefined }], restored: 0, skipped: 1 });
   });
 });
 

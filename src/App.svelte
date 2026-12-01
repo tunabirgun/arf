@@ -4,7 +4,7 @@
   import { toggleTaskAt as toggleTaskBody } from './lib/tasks.js';
   import { buildFolderRows, folderList, canonFolder, planFolderMove, isReservedRoot, mapReservedRoot } from './lib/folders.js';
   import { mergeByUpdated, syncChanged, conflictDecision, reconnectMerge, adoptDiskStamps, fullReadGate } from './lib/sync.js';
-  import { buildBundle, readBundle, normalizeNotes, mergeFolders, mergeRefs, mergeHls } from './lib/workspace.js';
+  import { buildBundle, readBundle, normalizeNotes, mergeFolders, mergeRefs, mergeHls, collectWorkspaceAttachments, restoreWorkspaceRefs, u8ToBase64 } from './lib/workspace.js';
   import { buildIndex, buildVectorizer, related, hasLinks, digestPairs, cosine, sharedTerms, TFIDF_FLOOR } from './lib/graphindex.js';
   import { renderMarkdown, setLinkResolver, setCiteResolver, parseImageAlt, withSizeHint, loadMath, mathPending, onMathReady } from './lib/markdown.js';
   import { loadRefs, saveRefs, loadLibFolders, saveLibFolders } from './lib/references.js';
@@ -15,7 +15,7 @@
   import { confirmAsk } from './lib/confirm.js';
   import { MODELS, RECOMMENDED_ID, findModel, customEntry, migrateModelKey, adaptiveThresholds, repoInfo, validateRepo } from './lib/models.js';
   import { icon } from './lib/icons.js';
-  import { importKind, stripTopFolder, rewriteImageLinks, planImport, importSummary, hashedImagePath, composeKeyMaps, rewriteCitekeys, attachmentPaths, localDate } from './lib/importflow.js';
+  import { importKind, stripTopFolder, rewriteImageLinks, planImport, importSummary, hashedImagePath, composeKeyMaps, rewriteCitekeys, attachmentPaths, localDate, mapVaultImageSources } from './lib/importflow.js';
   import { linkContext, previewText } from './lib/linkcontext.js';
   import { connectVault, reconnectVault, lastKnownVaultPath, isTauri } from './lib/vaultadapter.js';
   import GraphView from './lib/GraphView.svelte';   // static: the ego graph renders in the right rail at boot
@@ -29,7 +29,7 @@
 
   const IS_MAC = /Mac|iPhone|iPad|iPod/.test((navigator.platform || '') + ' ' + (navigator.userAgent || ''));
   const MOD = IS_MAC ? '⌘' : 'Ctrl';
-  const APP_VERSION = '3.0.0';   // keep in sync with package.json / tauri.conf.json / Cargo.toml
+  const APP_VERSION = '3.0.1';   // keep in sync with package.json / tauri.conf.json / Cargo.toml
 
   // Material tier: Linux defaults to the opaque "flat" tier (WebKitGTK backdrop-filter is unreliable
   // before 2.46). A ?material= query param or arf-material localStorage overrides it, so CI can exercise
@@ -579,7 +579,7 @@
   }
   // choose a vault folder — first run merges migration-safe; switching clears to the new folder
   async function connectFolder() {
-    if (vaultBusy) return; vaultBusy = true;
+    if (transferBusy) return; vaultBusy = true;
     try {
       if (vaultBackend) {
         await flushVault();                 // switching: finish pending writes to the old folder first
@@ -723,21 +723,40 @@
     return () => { clearInterval(iv); window.removeEventListener('focus', pull); document.removeEventListener('visibilitychange', pull); };
   });
 
-  // --- whole-workspace backup: one portable .arf file (notes + folders + references) ---
+  // --- whole-workspace backup ---
   let fileInput = $state();
   let importMsg = $state('');
+  let backupExport = $state(null);
   async function exportWorkspace() {
-    // inline vault-stored note images into the bundle bodies so the .arf file is fully portable
-    let outNotes = notes;
-    if (isTauri && vaultBackend) { outNotes = []; for (const n of notes) outNotes.push({ ...n, body: await inlineVaultImagesMd(n.body || '') }); }
-    const data = buildBundle(outNotes, folders, refs, APP_VERSION, new Date().toISOString(), libFolders, loadReaderHlMap());
-    const name = 'arf-workspace-' + localDate() + '.arf';
-    reportExport(await saveText(name, 'application/json', JSON.stringify(data, null, 2)), name, outNotes.length + ' note' + (outNotes.length === 1 ? '' : 's'));
+    if (!cacheReady || transferBusy) return;
+    backupExport = 'workspace';
+    try {
+      const outNotes = $state.snapshot(notes), outRefs = $state.snapshot(refs);
+      const outFolders = [...folders], outLibFolders = [...libFolders], highlights = loadReaderHlMap();
+      const now = new Date(), date = localDate(now);
+      const imagePaths = attachmentPaths(outNotes, []), images = new Map();
+      // Inline note images for older readers of the workspace format.
+      if (isTauri && vaultBackend) for (const n of outNotes) n.body = await inlineVaultImagesMd(n.body || '', images);
+      const { attachments, skipped } = await collectWorkspaceAttachments(outRefs, vaultBackend);
+      const data = buildBundle(outNotes, outFolders, outRefs, APP_VERSION, now.toISOString(), outLibFolders, highlights, attachments);
+      const name = 'arf-workspace-' + date + '.arf';
+      const files = attachments.length;
+      const what = outNotes.length + ' note' + (outNotes.length === 1 ? '' : 's') + (files ? ' and ' + files + ' reference file' + (files === 1 ? '' : 's') : '');
+      const missingImages = new Set(imagePaths.filter((p) => !images.get(p)));
+      for (const [path, data] of images) if (!data) missingImages.add(path);
+      const missing = [];
+      if (missingImages.size) missing.push(`${missingImages.size} note image${missingImages.size === 1 ? '' : 's'}`);
+      if (skipped) missing.push(`${skipped} reference file${skipped === 1 ? '' : 's'}`);
+      const warning = missing.length ? ' Couldn’t include ' + missing.join(' and ') + '.' : '';
+      reportExport(await saveText(name, 'application/json', JSON.stringify(data, null, 2)), name, what, warning);
+    } catch (error) { showImportMsg('⚠ Couldn’t build the workspace backup.'); }
+    finally { backupExport = null; }
   }
   // one status line for an export, like an import's: what was written, or that nothing was
-  function reportExport(r, name, what) {
-    if (r === 'saved') showImportMsg('✓ Exported ' + what + ' to ' + name + '.');
-    else if (r === 'downloaded') showImportMsg('✓ Exported ' + what + ' as ' + name + ' (your browser’s downloads).');
+  function reportExport(r, name, what, warning = '') {
+    const prefix = warning ? '⚠ ' : '✓ ';
+    if (r === 'saved') showImportMsg(prefix + 'Exported ' + what + ' to ' + name + '.' + warning);
+    else if (r === 'downloaded') showImportMsg(prefix + 'Exported ' + what + ' as ' + name + ' (your browser’s downloads).' + warning);
     else if (r === 'cancelled') showImportMsg('Export cancelled; nothing was saved.');
     else if (r === 'failed') showImportMsg('⚠ Couldn’t save ' + name + '.');
   }
@@ -751,27 +770,37 @@
   async function importWorkspace(e) {
     const file = e.currentTarget.files && e.currentTarget.files[0];
     e.currentTarget.value = '';
-    if (file) await importArfFile(file);
+    if (file) await importFiles([file], { workspace: true });
   }
   async function importArfFile(file) {
-    if (!cacheReady) return;
     try {
       const data = readBundle(await file.text());
+      const restored = Array.isArray(data.refs) ? await restoreWorkspaceRefs(refs, data.refs, data.attachments, vaultBackend) : null;
       const localPath = new Map(notes.map((n) => [n.id, n._path]));
       // a root "attachments" folder is the vault's reserved one (never scanned): such notes move to attachments-notes
       const incoming = normalizeNotes(data.notes, localPath, ulid).map((n) => (isReservedRoot(n.folder) ? { ...n, folder: mapReservedRoot(n.folder) } : n));
-      adopt(mergeByUpdated(notes, incoming)); // merge so nothing already here is lost
-      untombstone(incoming.map((n) => n.id));
-      if (vaultBackend) for (const n of incoming) dirty.add(n.id); // write imported notes to the vault now, not next launch
+      const plan = planImport(notes, incoming);
+      const changed = [...plan.added, ...plan.merged];
+      if (changed.length) {
+        adopt(plan.notes);
+        untombstone(changed);
+        if (vaultBackend) for (const id of changed) dirty.add(id);
+      }
       if (Array.isArray(data.folders)) { folders = mergeFolders(folders, data.folders.map((f) => (typeof f === 'string' ? mapReservedRoot(f) : f))); saveFolders(folders); }
       if (Array.isArray(data.libFolders)) libFolders = mergeFolders(libFolders, data.libFolders);   // library tree from an older/newer bundle merges in; absence is fine
-      if (Array.isArray(data.refs)) refs = mergeRefs(refs, data.refs);
+      if (restored?.refs.length) refs = mergeRefs(refs, restored.refs);
       if (data.readerHls && typeof data.readerHls === 'object') {   // merge highlights from the bundle so they survive an import and re-sync
         try { localStorage.setItem(READER_HL_KEY, JSON.stringify(mergeHls(loadReaderHlMap(), data.readerHls))); const k = readerSource?.key; if (k) readerHls = loadReaderHls(k); queueMicrotask(hlsToVault); } catch (e) {}
       }
-      importMsg = '✓ Imported ' + incoming.length + (incoming.length === 1 ? ' note.' : ' notes.');
-    } catch (err) { importMsg = '⚠ ' + (err.message || 'Could not read that file'); }
-    finally { flushSave(); }   // persist adopted notes even if the merge threw; the status stays until the next import or export
+      const summary = importSummary({ added: plan.added.length, merged: plan.merged.length, unchanged: plan.unchanged.length, files: restored?.restored });
+      const status = summary === importSummary({}) ? '✓ Workspace imported.' : summary;
+      if (!restored?.skipped) return status;
+      const skipped = restored.skipped;
+      let reason = '';
+      if (!Array.isArray(data.attachments) || !data.attachments.length) reason = ' This bundle contains no reference file data. You can attach the original files in the Library.';
+      else if (!vaultBackend) reason = ' Open the bundle in the desktop app with a vault folder to restore files.';
+      return '⚠ ' + status.slice(2) + ` ${skipped} reference file${skipped === 1 ? '' : 's'} could not be restored.` + reason;
+    } catch (err) { return '⚠ ' + (err.message || 'Could not read that file'); }
   }
 
   // --- import from Markdown files, folders, zips and reference files; export the vault as a zip ---
@@ -779,6 +808,7 @@
   // the same name / webkitRelativePath / size / text() / arrayBuffer() surface. importers.js parses
   // (loaded on first use); importflow.js routes, merges and words the result.
   let importBusy = $state(false);
+  const transferBusy = $derived(vaultBusy || importBusy || backupExport !== null);
   const MAX_IMPORT_IMAGE = 25 * 1024 * 1024;   // importers.js applies the same cap to images inside a zip
   // the result of the last import or export stays on the status line below the buttons until the next one
   function showImportMsg(m) {
@@ -853,13 +883,14 @@
     sum.imagesSkipped += vaultBackend ? 0 : used.size;
   }
   // folder: the files came from a picked folder (keep its structure, copy its images, report what was skipped)
-  async function importFiles(list, { folder = false } = {}) {
-    if (!cacheReady || importBusy || !list.length) return;
+  async function importFiles(list, { folder = false, workspace = false } = {}) {
+    if (!cacheReady || transferBusy || !list.length) return;
     importBusy = true;
     const sum = { added: 0, merged: 0, unchanged: 0, skipped: [], refsAdded: 0, refsDuplicates: 0, images: 0, imagesSkipped: 0, imagesTooLarge: 0, files: 0, errors: [] };
     const msgs = [];
     importMsg = '';
     try {
+      if (workspace) { showImportMsg(await importArfFile(list[0])); return; }
       const io = await import('./lib/importers.js');
       const rel = folder ? stripTopFolder(list.map((f) => f.webkitRelativePath || f.name)) : list.map((f) => f.name);
       const md = [], assets = [], batchKeys = {};
@@ -873,7 +904,7 @@
             // a key renamed here rewrites the citations of the Markdown files dropped or picked with it
             if (r.refs.length) Object.assign(batchKeys, composeKeyMaps(r.keyMap, mergeRefsInto(io, r.refs, sum).keyMap));
             sum.errors.push(...r.errors.map((m) => f.name + ': ' + m));
-          } else if (kind === 'arf' && !folder) { await importArfFile(f); if (importMsg) msgs.push(importMsg); }
+          } else if (kind === 'arf' && !folder) msgs.push(await importArfFile(f));
           // images are read later, and only those a note links (hidden folders and __MACOSX never)
           else if (kind === 'image' && folder) { if (!io.ignoredPath(safeRel(rel[i]))) assets.push({ path: rel[i], size: f.size || 0, read: async () => new Uint8Array(await f.arrayBuffer()) }); }
           else if (folder) md.push({ path: rel[i], text: null });   // listed as skipped, with its reason
@@ -898,6 +929,7 @@
     refs: { accept: '.bib,.bibtex,.ris,.json', multiple: true, label: 'References', ext: ['bib', 'bibtex', 'ris', 'json'] },
   };
   async function pickImport(kind) {
+    if (transferBusy) return;
     const k = PICK[kind];
     let list;
     try { list = isTauri ? await pickNative(k) : await pickWeb(k); }
@@ -949,15 +981,21 @@
     return (Array.isArray(sel) ? sel : [sel]).map((p) => diskFile(fs, p));
   }
   async function exportVaultZipFile() {
+    if (!cacheReady || transferBusy) return;
+    backupExport = 'zip';
     try {
       const { exportVaultZip } = await import('./lib/exporters.js');
       const now = new Date().toISOString(), date = localDate(), name = 'arf-vault-' + date + '.zip';
       // the vault's images and reference files travel along (desktop with a vault folder; the web build has none)
-      const attachments = [];
-      if (vaultBackend) for (const p of attachmentPaths(notes, refs)) { const bytes = await vaultBackend.readBinary(p); if (bytes) attachments.push({ path: p, bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes) }); }
-      const what = notes.length + ' note' + (notes.length === 1 ? '' : 's') + (attachments.length ? ' and ' + attachments.length + ' attached file' + (attachments.length === 1 ? '' : 's') : '');
-      reportExport(await saveBytes(name, 'application/zip', exportVaultZip(notes, folders, refs, { now, date, attachments })), name, what);
+      const outNotes = $state.snapshot(notes), outRefs = $state.snapshot(refs), outFolders = [...folders];
+      const paths = attachmentPaths(outNotes, outRefs), attachments = [];
+      if (vaultBackend) for (const p of paths) { const bytes = await vaultBackend.readBinary(p); if (bytes) attachments.push({ path: p, bytes }); }
+      const what = outNotes.length + ' note' + (outNotes.length === 1 ? '' : 's') + (attachments.length ? ' and ' + attachments.length + ' attached file' + (attachments.length === 1 ? '' : 's') : '');
+      const skipped = paths.length - attachments.length;
+      const warning = skipped ? ` Couldn’t include ${skipped} attached file${skipped === 1 ? '' : 's'}.` : '';
+      reportExport(await saveBytes(name, 'application/zip', exportVaultZip(outNotes, outFolders, outRefs, { now, date, attachments })), name, what, warning);
     } catch (e) { showImportMsg('⚠ Couldn’t build the ZIP: ' + (e && e.message ? e.message : e)); }
+    finally { backupExport = null; }
   }
   // HTML5 file drops on the window (the OS drop handler is off, see the guard on <svelte:window>):
   // notes, zips, reference files and .arf bundles import; any other drop is only kept from navigating
@@ -1036,6 +1074,7 @@
   // (which resolve by title, not id) survive a rename in-app the way a file rename already does.
   // The title input updates live per keystroke, so this runs only on commit (blur), comparing the
   // title captured on focus with the title on blur.
+  let titleInput = $state(null);
   let titleEditStart = null;
   function rewriteInboundLinks(oldTitle, newTitle) {
     const from = (oldTitle || '').trim().toLowerCase(), to = (newTitle || '').trim();
@@ -1077,11 +1116,24 @@
     if (!n.tags.includes(t)) { n.tags = [...n.tags, t]; n.updated = new Date().toISOString(); markDirty(n.id); persist(); }
   }
   function removeNoteTag(t) { const n = current; if (!n) return; n.tags = (n.tags || []).filter((x) => x !== t); n.updated = new Date().toISOString(); markDirty(n.id); persist(); }
-  function create() {
+  async function create() {
     if (!cacheReady) return;
     tagFilter = null;                                  // a tag filter would hide the new note; clear it so it's visible
     if (activeFolder) collapsed[activeFolder] = false;  // and expand the folder it lands in
     const n = newNote(activeFolder); notes.unshift(n); currentId = n.id; mode = 'write'; view = 'notes'; markDirty(n.id); persist();
+    await tick();
+    if (currentId === n.id && mode === 'write') {
+      titleInput?.focus();
+      titleInput?.select();
+    }
+  }
+  async function onTitleKey(e) {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    const id = currentId;
+    await loadEditor();
+    await tick();
+    if (id === currentId && document.activeElement === titleInput) editorRef?.edFocus();
   }
   // create a note with a given title — used when a dangling [[wikilink]] is clicked in the read view
   function createNamed(title) {
@@ -2237,7 +2289,6 @@
       return pre + 'data-vaultimg="' + src.replace(/"/g, '&quot;') + '" src="' + IMG_PLACEHOLDER + '"';
     });
   }
-  function u8ToBase64(bytes) { let bin = ''; const c = 0x8000; for (let i = 0; i < bytes.length; i += c) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + c)); return btoa(bin); }
   async function vaultImageDataURI(src) {
     try { const b = await vaultBackend.readBinary(src); if (!b) return null; const ext = (src.split('.').pop() || '').toLowerCase(); return 'data:' + (IMG_MIME[ext] || 'application/octet-stream') + ';base64,' + u8ToBase64(b instanceof Uint8Array ? b : new Uint8Array(b)); }
     catch (e) { return null; }
@@ -2250,12 +2301,13 @@
     const map = {}; for (const s of srcs) { const d = await vaultImageDataURI(s); if (d) map[s] = d; }
     return html.replace(/(<img\b[^>]*?\bsrc=")([^"]+)(")/gi, (m, a, src, c) => map[src] ? a + map[src] + c : m);
   }
-  async function inlineVaultImagesMd(md) {
+  async function inlineVaultImagesMd(md, images = new Map()) {
     if (!isTauri || !vaultBackend) return md;
-    const srcs = new Set(); md.replace(/!\[[^\]]*\]\(([^)\s]+)/g, (m, src) => { if (!isExternalSrc(src)) srcs.add(src); return m; });
+    const srcs = new Set();
+    mapVaultImageSources(md, (path) => { srcs.add(path); });
     if (!srcs.size) return md;
-    const map = {}; for (const s of srcs) { const d = await vaultImageDataURI(s); if (d) map[s] = d; }
-    return md.replace(/(!\[[^\]]*\]\()([^)\s]+)/g, (m, a, src) => map[src] ? a + map[src] : m);
+    for (const path of srcs) if (!images.has(path)) images.set(path, await vaultImageDataURI(path));
+    return mapVaultImageSources(md, (path) => images.get(path));
   }
   // --- reference attachments (PDF / EPUB / reader files) — native fs, vault-only ---
   function attachSlug(ref) { return (ref.citekey || ref.id || 'ref').toString().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'ref'; }
@@ -2667,7 +2719,7 @@
           </div>
           <div class="titlebar">
             {#if mode === 'write'}
-              <input class="title" value={current.title} oninput={(e) => editTitle(e.currentTarget.value)} onfocus={() => (titleEditStart = current?.title ?? null)} onblur={commitTitleRename} aria-label="title" />
+              <input class="title" bind:this={titleInput} value={current.title} oninput={(e) => editTitle(e.currentTarget.value)} onfocus={() => (titleEditStart = current?.title ?? null)} onblur={commitTitleRename} onkeydown={onTitleKey} aria-label="title" />
             {:else}
               <h1 class="title ro">{current.title}<span class="inv" class:orphan={invDot(current.id) === '○'} title={dotTitle(current.id)}>{invDot(current.id)}</span></h1>
             {/if}
@@ -2680,7 +2732,7 @@
             </div>
           </div>
           {#if mode === 'write'}
-            {#key currentId}<div class="editor">{#if EditorC}<EditorC bind:this={editorRef} value={current.body} onchange={editBody} onmode={(m) => (mode = m)} resemble={resembleParagraph} oncite={openCitePicker} onimage={saveNoteImage} onimport={(list) => importFiles(list)} />{/if}</div>{/key}
+            {#key currentId}<div class="editor">{#if EditorC}<EditorC bind:this={editorRef} value={current.body} onchange={editBody} shouldFocus={() => document.activeElement !== titleInput} onmode={(m) => (mode = m)} resemble={resembleParagraph} oncite={openCitePicker} onimage={saveNoteImage} onimport={(list) => importFiles(list)} />{/if}</div>{/key}
           {:else}
             <!-- note switch: opacity-only fade, in-only (never add out: — a dying read view is fine, but the editor key block must never fire onchange for the old note). Keyboard nav stays near-instant at 80ms. -->
             <!-- click delegate for the rendered note: its links, tags, citations and task boxes are native <a>/<input>
@@ -2978,22 +3030,22 @@
 
       <div class="setlabel">Your data</div>
       <div class="setrow"><span class="sk">Vault <span class="sh">{vaultBackend ? 'Markdown files in' + ' “' + vaultBackend.name + '” — ' + 'plain files on your disk, yours to keep' : 'No folder connected'}</span></span>
-        <button class="setbtn" onclick={connectFolder}>{vaultBusy ? 'Opening…' : (vaultBackend ? 'Switch folder…' : 'Choose folder…')}</button>
+        <button class="setbtn" disabled={transferBusy} onclick={connectFolder}>{vaultBusy ? 'Opening…' : (vaultBackend ? 'Switch folder…' : 'Choose folder…')}</button>
       </div>
       <div class="setrow"><span class="sk">Sync across machines <span class="sh">Keep the vault folder in Dropbox, iCloud Drive, OneDrive, Syncthing, or a Git repo, then open the same folder in Arf on your other computers. Arf keeps it in step automatically — both ways.</span></span></div>
 
       <div class="setlabel">Import and export</div>
       <div class="setrow"><span class="sk">Import notes <span class="sh">Markdown from Obsidian, Jekyll or any folder; a note with the same id keeps its newer copy, and a file imported again is recognised. Files dropped on the window import too.</span></span>
-        <span class="setbtnrow"><button class="setbtn" disabled={importBusy} onclick={() => pickImport('notes')}>Markdown files…</button><button class="setbtn" disabled={importBusy} onclick={() => pickImport('folder')}>Folder…</button><button class="setbtn" disabled={importBusy} onclick={() => pickImport('zip')}>ZIP…</button></span>
+        <span class="setbtnrow"><button class="setbtn" disabled={transferBusy} onclick={() => pickImport('notes')}>Markdown files…</button><button class="setbtn" disabled={transferBusy} onclick={() => pickImport('folder')}>Folder…</button><button class="setbtn" disabled={transferBusy} onclick={() => pickImport('zip')}>ZIP…</button></span>
       </div>
       <div class="setrow"><span class="sk">Import references <span class="sh">BibTeX, RIS or CSL-JSON; works already in the Library are skipped</span></span>
-        <button class="setbtn" disabled={importBusy} onclick={() => pickImport('refs')}>.bib, .ris, .json…</button>
+        <button class="setbtn" disabled={transferBusy} onclick={() => pickImport('refs')}>.bib, .ris, .json…</button>
       </div>
       <div class="setrow"><span class="sk">Export vault <span class="sh">every note as a Markdown file in its folder, plus references.bib, references.json and the vault’s images and reference files</span></span>
-        <button class="setbtn" onclick={exportVaultZipFile}>Export as ZIP</button>
+        <button class="setbtn" disabled={transferBusy} onclick={exportVaultZipFile}>{backupExport === 'zip' ? 'Exporting…' : 'Export as ZIP'}</button>
       </div>
-      <div class="setrow"><span class="sk">Workspace backup <span class="sh">one .arf file with every note, folder, and reference</span></span>
-        <span class="setbtnrow"><button class="setbtn" onclick={exportWorkspace}>Export .arf</button><button class="setbtn" onclick={() => fileInput.click()}>Import .arf…</button></span>
+      <div class="setrow"><span class="sk">Workspace backup <span class="sh">One .arf file with notes, folders, references, and reader highlights. The desktop app also includes attached reference files.</span></span>
+        <span class="setbtnrow"><button class="setbtn" disabled={transferBusy} onclick={exportWorkspace}>{backupExport === 'workspace' ? 'Exporting…' : 'Export .arf'}</button><button class="setbtn" disabled={transferBusy} onclick={() => fileInput.click()}>Import .arf…</button></span>
       </div>
       <!-- reserved below the buttons so nothing moves when a result arrives; the text stays until the next import or export -->
       <p class="importmsg" role="status" aria-live="polite">{importMsg}</p>

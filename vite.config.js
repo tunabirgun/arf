@@ -31,11 +31,15 @@ const ORT = ortRuntime();
 
 // Arf is a native desktop app: this build is loaded by the Tauri v2 webview
 // (tauri://localhost/, base '/'). `vite dev` remains for local development only.
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: '/',
+  ...(mode === 'test-preview' && { build: {
+    outDir: process.env.PREVIEW_OUT_DIR || 'node_modules/.cache/arf-preview',
+    emptyOutDir: !process.env.PREVIEW_OUT_DIR,
+  } }),
   plugins: [svelte()],
   // the extern-wasm export of onnxruntime-web has no `new URL(*.wasm, import.meta.url)`, so Vite emits no 23 MB runtime
   resolve: { conditions: ['onnxruntime-web-use-extern-wasm'] },
   define: { __ORT_WEB_VERSION__: JSON.stringify(ORT.version), __ORT_RUNTIME__: JSON.stringify(ORT) },
   server: { port: 5175, strictPort: true }, // fail loudly on a busy port instead of drifting off the hardcoded devUrl
-});
+}));

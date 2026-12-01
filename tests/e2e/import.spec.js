@@ -25,6 +25,119 @@ async function choose(page, button, files) {
 }
 const status = (page) => page.locator('.importmsg');
 
+const syntheticBundle = () => ({
+  notes: [{ id: 'workspace-note', title: 'Workspace test note', body: '![](attachments/images/missing.png)' }],
+  refs: [{ id: 'workspace-ref', title: 'Workspace test reference', attachment: { path: 'attachments/paper.pdf', kind: 'pdf' } }],
+});
+
+test('workspace import explains how to recover files from a metadata-only backup', async ({ page }) => {
+  await openSettings(page);
+  await choose(page, 'Import .arf…', { name: 'old.arf', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(syntheticBundle())) });
+  await expect(status(page)).toContainText('Imported 1 note');
+  await expect(status(page)).toContainText('This bundle contains no reference file data. You can attach the original files in the Library.');
+
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export .arf', exact: true }).click()]);
+  const bundle = JSON.parse(await readFile(await download.path(), 'utf8'));
+  expect(bundle.notes.find((n) => n.id === 'workspace-note').body).toBe('![](attachments/images/missing.png)');
+  expect(bundle.refs.find((r) => r.id === 'workspace-ref')).not.toHaveProperty('attachment');
+  await expect(status(page)).toContainText('Couldn’t include 1 note image.');
+});
+
+test('a mixed drop reports both workspace and Markdown imports', async ({ page }) => {
+  await openSettings(page);
+  const bundle = syntheticBundle();
+  bundle.attachments = [{ path: 'attachments/paper.pdf', base64: 'AP9A' }];
+  await page.evaluate((data) => {
+    const files = new DataTransfer();
+    files.items.add(new File([JSON.stringify(data)], 'workspace.arf'));
+    files.items.add(new File(['# Loose test note\n\nbody'], 'loose.md'));
+    window.dispatchEvent(new DragEvent('drop', { dataTransfer: files, cancelable: true }));
+  }, bundle);
+  await expect(status(page)).toContainText('Open the bundle in the desktop app with a vault folder to restore files.');
+  await expect(status(page)).toContainText('Imported 1 note');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('aside.list').getByText('Workspace test note')).toBeVisible();
+  await expect(page.locator('aside.list').getByText('Loose test note')).toBeVisible();
+});
+
+test('desktop workspace restore preserves files and backup exports report omissions', async ({ page }) => {
+  await page.addInitScript(() => {
+    const enc = new TextEncoder();
+    const existing = '/vault/attachments/paper.pdf';
+    const disk = new Map([
+      ['config.json', enc.encode(JSON.stringify({ vaultPath: '/vault' }))],
+      ['/vault/welcome.md', enc.encode('# Welcome to Arf')],
+      [existing, new Uint8Array([1, 2, 3])],
+      ['/vault/attachments/images/paper figure.png', new Uint8Array([4, 5, 6])],
+    ]);
+    window.workspaceTest = { disk };
+    window.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: 'main' } },
+      async invoke(command, args, options) {
+        switch (command) {
+          case 'vault_scan': return [...disk].filter(([path]) => path.startsWith('/vault/') && path.endsWith('.md'))
+            .map(([path, bytes]) => ({ rel: path.slice('/vault/'.length), mtime: 0, size: bytes.length }));
+          case 'plugin:fs|exists': return args.path === '/vault' || disk.has(args.path);
+          case 'plugin:fs|read_text_file':
+          case 'plugin:fs|read_file':
+            if (disk.has(args.path)) return disk.get(args.path);
+            throw new Error('File missing');
+          case 'plugin:fs|write_text_file':
+          case 'plugin:fs|write_file': {
+            const path = decodeURIComponent(options.headers.path);
+            if (options.headers.options && JSON.parse(options.headers.options).createNew && disk.has(path)) throw new Error('File exists');
+            disk.set(path, args);
+            return;
+          }
+          case 'plugin:dialog|save': return new Promise((resolve) => { window.workspaceTest.finishSave = resolve; });
+          default: return undefined;
+        }
+      },
+    };
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  const switchFolder = page.getByRole('button', { name: 'Switch folder…', exact: true });
+  await expect(switchFolder).toBeEnabled();
+
+  const bundle = syntheticBundle();
+  bundle.attachments = [{ path: 'attachments/paper.pdf', base64: 'AP9A' }];
+  bundle.notes[0].body += '\n\n![Figure](<attachments/images/paper figure.png> "Preview")\n\n`![](attachments/images/code.png)`';
+  await choose(page, 'Import .arf…', { name: 'workspace.arf', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(bundle)) });
+  await expect(status(page)).toContainText('1 reference file restored.');
+  expect(await page.evaluate(() => [...window.workspaceTest.disk.get('/vault/attachments/paper.pdf')])).toEqual([1, 2, 3]);
+  expect(await page.evaluate(() => [...window.workspaceTest.disk.get('/vault/attachments/paper-2.pdf')])).toEqual([0, 255, 64]);
+
+  await page.getByRole('button', { name: 'Export .arf', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => typeof window.workspaceTest.finishSave)).toBe('function');
+  await expect(switchFolder).toBeDisabled();
+  await page.evaluate(() => window.workspaceTest.finishSave(null));
+  await expect(status(page)).toHaveText('Export cancelled; nothing was saved.');
+  await expect(switchFolder).toBeEnabled();
+  expect(await page.evaluate(() => [...window.workspaceTest.disk.keys()].some((path) => path.endsWith('.arf')))).toBe(false);
+
+  await page.evaluate(() => { delete window.workspaceTest.finishSave; });
+  await page.getByRole('button', { name: 'Export .arf', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => typeof window.workspaceTest.finishSave)).toBe('function');
+  await page.evaluate(() => window.workspaceTest.finishSave('/backup.arf'));
+  await expect(status(page)).toContainText('Couldn’t include 1 note image.');
+  const exported = await page.evaluate(() => JSON.parse(new TextDecoder().decode(window.workspaceTest.disk.get('/backup.arf'))));
+  expect(exported.attachments).toEqual([{ path: 'attachments/paper-2.pdf', base64: 'AP9A' }]);
+  const noteBody = exported.notes.find((note) => note.id === 'workspace-note').body;
+  expect(noteBody).toContain('![Figure](data:image/png;base64,BAUG "Preview")');
+  expect(noteBody).toContain('`![](attachments/images/code.png)`');
+
+  await page.evaluate(() => { delete window.workspaceTest.finishSave; });
+  await page.getByRole('button', { name: 'Export as ZIP', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => typeof window.workspaceTest.finishSave)).toBe('function');
+  await page.evaluate(() => window.workspaceTest.finishSave('/backup.zip'));
+  await expect(status(page)).toContainText('Couldn’t include 1 attached file.');
+  const zip = unzipSync(Uint8Array.from(await page.evaluate(() => [...window.workspaceTest.disk.get('/backup.zip')])));
+  expect([...zip['attachments/paper-2.pdf']]).toEqual([0, 255, 64]);
+  expect([...zip['attachments/images/paper figure.png']]).toEqual([4, 5, 6]);
+  expect(zip).not.toHaveProperty('attachments/images/missing.png');
+});
+
 test('import a Markdown folder keeps its structure and reports skipped files', async ({ page }) => {
   const files = await walk(join(FIX, 'vault'));
   const rel = stripTopFolder(files.map((f) => relative(FIX, f).replace(/\\/g, '/')));
@@ -101,6 +214,7 @@ test('export the vault as a ZIP downloads every note as Markdown', async ({ page
 
 test('files dropped onto the window import; other drops are ignored', async ({ page }) => {
   await page.goto('/');
+  const originalURL = page.url();
   await expect(page.locator('aside.list').getByText('Welcome to Arf')).toBeVisible();
   const drop = (files) => page.evaluate((fs) => {
     const dt = new DataTransfer();
@@ -111,7 +225,7 @@ test('files dropped onto the window import; other drops are ignored', async ({ p
   await drop([{ name: 'photo.png', text: 'x', type: 'image/png' }, { name: 'notes.txt', text: 'x', type: 'text/plain' }]);
   await page.waitForTimeout(300);
   await expect(page.locator('.savebanner')).toHaveCount(0);   // nothing recognised: no import, no message
-  expect(page.url()).toMatch(/localhost:5175\/?$/);            // and the webview did not navigate
+  expect(page.url()).toBe(originalURL);
 
   await drop([{ name: 'dropped.md', text: '# Dropped Note\n\nCame in by drag and drop.', type: 'text/markdown' }]);
   await expect(page.locator('.savebanner')).toContainText('Imported 1 note (1 new, 0 merged).');
@@ -148,7 +262,7 @@ test('the export result is reported on the status line', async ({ page }) => {
 test('a Markdown file dropped on the editor imports; it is not pasted into the open note', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('aside.list').getByText('Welcome to Arf')).toBeVisible();
-  await page.keyboard.press((process.platform === 'darwin' ? 'Meta' : 'Control') + '+e');
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
   const cm = page.locator('.cm-content');
   await expect(cm).toBeVisible();
   const before = await cm.textContent();

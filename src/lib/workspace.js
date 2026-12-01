@@ -8,13 +8,109 @@
 // (source key → snippet list) so highlights travel with the workspace and can be re-synced.
 // _flushed (the `updated` last confirmed on this machine's disk) and _stamped (the loaded timestamps are
 // stand-ins for a frontmatter-less file) are local sync state and never travel.
-export function buildBundle(notes, folders, refs, version, exported, libFolders = [], readerHls = {}) {
-  return { arf: 1, app: 'Arf', version, exported, notes: notes.map(stripLocal), folders, refs, libFolders, readerHls };
+export function buildBundle(notes, folders, refs, version, exported, libFolders = [], readerHls = {}, attachments = []) {
+  const bundle = { arf: 1, app: 'Arf', version, exported, notes: notes.map(stripLocal), folders, refs, libFolders, readerHls };
+  if (attachments.length) bundle.attachments = attachments;
+  return bundle;
 }
 function stripLocal(n) {
   if (!n || typeof n !== 'object' || !('_flushed' in n || '_stamped' in n)) return n;
   const { _flushed, _stamped, ...rest } = n;
   return rest;
+}
+
+function attachmentPath(path) {
+  if (typeof path !== 'string') return '';
+  const rel = path.replace(/\\/g, '/');
+  const valid = rel.startsWith('attachments/') && rel.split('/').every((part) => part && !/[. ]$/.test(part) && !/[\u0000-\u001f<>:"|?*]/.test(part));
+  return valid ? rel : '';
+}
+
+export function u8ToBase64(bytes) {
+  if (bytes.toBase64) return bytes.toBase64();
+  let encoded = '';
+  const chunk = 0x6000; // A multiple of three keeps base64 padding at the end of the file.
+  for (let i = 0; i < bytes.length; i += chunk) encoded += btoa(String.fromCharCode(...bytes.subarray(i, i + chunk)));
+  return encoded;
+}
+
+export async function collectWorkspaceAttachments(refs, backend) {
+  const attachments = [], paths = new Set(refs.map((r) => r.attachment?.path).filter(Boolean));
+  let skipped = 0;
+  for (const raw of paths) {
+    const path = attachmentPath(raw);
+    try {
+      const bytes = path && backend ? await backend.readBinary(path) : null;
+      if (bytes) attachments.push({ path, base64: u8ToBase64(bytes) });
+      else skipped++;
+    } catch (error) { skipped++; }
+  }
+  return { attachments, skipped };
+}
+
+function sameBytes(a, b) {
+  return a?.length === b.length && a.every((byte, index) => byte === b[index]);
+}
+
+async function saveWorkspaceAttachment(backend, path, bytes, localPath, claimed) {
+  if (localPath && !claimed(localPath) && sameBytes(await backend.readBinary(localPath), bytes)) return localPath;
+  const dot = path.lastIndexOf('.');
+  const stem = dot > path.lastIndexOf('/') + 1 ? path.slice(0, dot) : path;
+  const ext = path.slice(stem.length);
+  for (let i = 1; ; i++) {
+    const target = i === 1 ? path : `${stem}-${i}${ext}`;
+    if (claimed(target)) continue;
+    if (await backend.pathExists(target)) {
+      if (target !== localPath && sameBytes(await backend.readBinary(target), bytes)) return target;
+      continue;
+    }
+    await backend.saveBinary(target, bytes, { createNew: true });
+    return target;
+  }
+}
+
+export async function restoreWorkspaceRefs(existing, incoming, files, backend) {
+  const byPath = new Map(), owners = new Map();
+  const local = new Map(existing.map((r) => [r.id, r.attachment]));
+  const claim = (path, id) => {
+    const key = path.toLowerCase();
+    if (!owners.has(key)) owners.set(key, new Set());
+    owners.get(key).add(id);
+  };
+  for (const r of existing) {
+    const path = attachmentPath(r.attachment?.path);
+    if (path) claim(path, r.id);
+  }
+  if (Array.isArray(files)) for (const file of files) {
+    const path = attachmentPath(file?.path);
+    if (path && typeof file.base64 === 'string' && !byPath.has(path)) byPath.set(path, file.base64);
+  }
+  const refs = [];
+  let restored = 0, skipped = 0;
+  for (const r of incoming) {
+    if (r?.id == null || typeof r !== 'object') continue;
+    const localAttachment = local.get(r.id);
+    if (!r.attachment?.path) { refs.push(localAttachment ? { ...r, attachment: localAttachment } : r); continue; }
+    const path = attachmentPath(r.attachment.path);
+    const encoded = byPath.get(path);
+    try {
+      if (backend && encoded !== undefined) {
+        const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(encoded) : Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
+        const claimed = (p) => {
+          const ids = owners.get(p.toLowerCase());
+          return ids && (ids.size > 1 || !ids.has(r.id));
+        };
+        const target = await saveWorkspaceAttachment(backend, path, bytes, attachmentPath(localAttachment?.path), claimed);
+        claim(target, r.id);
+        refs.push({ ...r, attachment: { ...r.attachment, path: target } });
+        restored++;
+        continue;
+      }
+    } catch (error) { /* keep the destination reference usable if a file could not be restored */ }
+    refs.push({ ...r, attachment: localAttachment });
+    skipped++;
+  }
+  return { refs, restored, skipped };
 }
 
 // Parse + validate a bundle's text. Throws a user-facing message if it isn't one.

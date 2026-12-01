@@ -1,10 +1,11 @@
 [package]
 name = "arf"
-version = "3.0.0"
+version = "3.0.1"
 description = "Arf — a second brain for scientists"
-authors = ["Tuna Birgün"]
+license = "MIT"
+authors = ["Tuna Birgun"]
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.88"
 
 [lib]
 name = "arf_lib"

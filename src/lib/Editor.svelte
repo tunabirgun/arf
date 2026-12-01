@@ -1,15 +1,15 @@
 <script>
   import { onMount, onDestroy } from 'svelte';
   import { EditorView, keymap } from '@codemirror/view';
-  import { EditorState, Annotation } from '@codemirror/state';
+  import { EditorState, Annotation, Prec } from '@codemirror/state';
   const syncAnno = Annotation.define(); // marks a programmatic external-value resync
-  import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
+  import { defaultKeymap, history, historyKeymap, insertNewlineAndIndent } from '@codemirror/commands';
   import { markdown } from '@codemirror/lang-markdown';
-  import { syntaxHighlighting, HighlightStyle } from '@codemirror/language';
+  import { ensureSyntaxTree, syntaxHighlighting, HighlightStyle } from '@codemirror/language';
   import { tags as hlTags } from '@lezer/highlight';
 
   import { importKind } from './importflow.js';
-  let { value = '', onchange, resemble = null, oncite = null, onimage = null, onmode = null, onimport = null } = $props();
+  let { value = '', onchange, resemble = null, oncite = null, onimage = null, onmode = null, onimport = null, shouldFocus = () => true } = $props();
   // markers this editor treats as interchangeable list/quote prefixes, so a toolbar
   // button converts one into another instead of stacking or half-stripping it
   const LIST_MARKER = /^(- \[[ xX]\] |[-*+] |\d+\. |> )/;
@@ -50,12 +50,12 @@
         doc: value,
         extensions: [
           history(),
+          Prec.highest(keymap.of([{ key: 'Enter', run: continueList }])),
           keymap.of([
             { key: 'Mod-b', run: () => { wrap('**'); return true; } },
             { key: 'Mod-i', run: () => { wrap('*'); return true; } },
             // back to the read view from inside the text (CodeMirror binds nothing to Mod-e on Windows/Linux; on macOS Mod is Cmd)
             { key: 'Mod-e', run: () => { if (!onmode) return false; onmode('read'); return true; } },
-            { key: 'Enter', run: continueList },
             ...defaultKeymap, ...historyKeymap,
           ]),
           markdown(),
@@ -74,7 +74,7 @@
         ],
       }),
     });
-    view.focus();
+    if (shouldFocus()) view.focus();
   });
   onDestroy(() => { clearTimeout(hintTimer); if (view) view.destroy(); });
 
@@ -189,11 +189,18 @@
     view.dispatch({ changes: { from: line.from, to: line.to, insert: out }, selection: { anchor: line.from + out.length } });
     view.focus();
   }
+  function selectedLines() {
+    const { doc, selection } = view.state;
+    const { from, to, empty } = selection.main;
+    const last = doc.lineAt(empty ? to : to - 1).number;
+    const lines = [];
+    for (let n = doc.lineAt(from).number; n <= last; n++) lines.push(doc.line(n));
+    return lines;
+  }
   // toggle a line prefix (bullet, quote, task) on every selected line; leave the cursor at the line end
   function togglePrefix(p) {
     if (!view) return;
-    const doc = view.state.doc, sel = view.state.selection.main;
-    const lines = []; for (let n = doc.lineAt(sel.from).number; n <= doc.lineAt(sel.to).number; n++) lines.push(doc.line(n));
+    const lines = selectedLines();
     const markerOf = (l) => (l.text.match(LIST_MARKER) || [''])[0];
     // toggle off only when every line's marker is exactly p; otherwise replace whatever
     // sibling marker is there (task↔bullet↔quote) rather than half-stripping or stacking it
@@ -204,9 +211,7 @@
   }
   function orderedList() {
     if (!view) return;
-    const doc = view.state.doc, sel = view.state.selection.main;
-    const a = doc.lineAt(sel.from).number, b = doc.lineAt(sel.to).number;
-    const lines = []; for (let n = a; n <= b; n++) lines.push(doc.line(n));
+    const lines = selectedLines();
     const allNum = lines.every((l) => /^\d+\.\s/.test(l.text));
     let i = 1; const changes = lines.map((l) => { const cur = (l.text.match(LIST_MARKER) || [''])[0]; return { from: l.from, to: l.from + cur.length, insert: allNum ? '' : (i++) + '. ' }; });
     view.dispatch({ changes });
@@ -236,6 +241,7 @@
     view.focus();
   }
   // --- imperative API for the right-click menu (operates directly on the CodeMirror view) ---
+  export function edFocus() { view?.focus(); }
   export function edHasSelection() { const s = view && view.state.selection.main; return !!s && s.from !== s.to; }
   export function edCopy() { if (!view) return ''; const s = view.state.selection.main; return view.state.sliceDoc(s.from, s.to); }
   export function edCut() { if (!view) return ''; const s = view.state.selection.main; const t = view.state.sliceDoc(s.from, s.to); if (s.from !== s.to) view.dispatch({ changes: { from: s.from, to: s.to, insert: '' }, selection: { anchor: s.from } }); view.focus(); return t; }
@@ -248,17 +254,33 @@
     else if (kind === 'h2') setHeading('##'); else if (kind === 'quote') togglePrefix('> '); else if (kind === 'bullet') togglePrefix('- ');
   }
 
-  // pressing Enter inside a list/quote continues it (empty item exits); makes lists feel like a word processor
+  // CodeMirror continues ordinary lists and quotes. Tasks also need an unchecked box on the new item.
   function continueList(v) {
     const sel = v.state.selection.main; if (!sel.empty) return false;
     const line = v.state.doc.lineAt(sel.head);
     const m = line.text.match(/^(\s*)(- \[[ xX]\] |[-*+] |\d+\. |> )(.*)$/);
     if (!m) return false;
-    if (!m[3].trim()) { v.dispatch({ changes: { from: line.from, to: line.to, insert: m[1] }, selection: { anchor: line.from + m[1].length } }); return true; } // empty item → exit
-    let marker = m[2].replace(/\[[xX]\]/, '[ ]'); // new task starts unchecked
-    const num = m[2].match(/^(\d+)\. /); if (num) marker = (parseInt(num[1], 10) + 1) + '. ';
-    const ins = '\n' + m[1] + marker;
-    v.dispatch({ changes: { from: sel.head, insert: ins }, selection: { anchor: sel.head + ins.length } });
+    // A matching prefix inside a code block or thematic break is literal text.
+    const markerType = ensureSyntaxTree(v.state, line.to)?.resolveInner(line.from + m[1].length, 1).name;
+    if (markerType !== 'ListMark' && markerType !== 'QuoteMark') return false;
+    if (sel.head < line.from + m[1].length + m[2].length) return insertNewlineAndIndent(v);
+    if (!m[2].startsWith('- [')) return false;
+    if (!m[3].trim()) {
+      v.dispatch({
+        changes: { from: line.from, to: line.to, insert: m[1] },
+        selection: { anchor: line.from + m[1].length },
+        scrollIntoView: true,
+        userEvent: 'input',
+      });
+      return true;
+    }
+    const ins = '\n' + m[1] + '- [ ] ';
+    v.dispatch({
+      changes: { from: sel.head, insert: ins },
+      selection: { anchor: sel.head + ins.length },
+      scrollIntoView: true,
+      userEvent: 'input',
+    });
     return true;
   }
 </script>

@@ -35,7 +35,8 @@
 
   <h2>Taking it all out</h2>
   <p><strong>Export as ZIP</strong> writes the vault as an ordinary archive: every note as a Markdown file in its folder, the Library as <code>references.bib</code> and <code>references.json</code>, and, in the desktop app, the vault's images and attached PDFs and EPUBs under <code>attachments/</code>, with a short README. Any Markdown tool can open it, and importing it into Arf restores the notes, references and files.</p>
-  <p>An <code>.arf</code> file is the other way to carry the vault: one file with every note, folder and reference, for a dated backup or for handing the vault to a collaborator. Import it with <em>Import .arf…</em>.</p>
+  <p>Choose <strong>Export .arf</strong> for a backup that Arf can reopen. It includes notes, folders, Library records and reader highlights. On the desktop, Arf embeds the available note images and, starting in 3.0.1, the files attached to references. Check the status below the export buttons for any files Arf could not include.</p>
+  <p>To restore, open the destination vault in the desktop app and choose <strong>Import .arf…</strong>. Notes with the same ID keep the newer copy. If a different file already occupies an attachment’s path, Arf saves the restored file under another name. Backups from earlier versions contain only the paths to attached reference files. Keep the original vault folder so you can reattach those files.</p>
 
   <h2>Sync across your devices</h2>
   <p>Because your vault is an ordinary folder of Markdown files, syncing it needs no account with Arf and no server of ours. Keep the vault folder you chose at first launch in a place your devices already sync — Dropbox, iCloud Drive, OneDrive, Google Drive, or Syncthing. Point Arf at the same folder on each machine and you are done.</p>

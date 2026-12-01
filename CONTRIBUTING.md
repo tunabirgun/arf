@@ -16,20 +16,16 @@ all welcome.
 
 ## Development setup
 
-You need [Node.js](https://nodejs.org) 18+, the [Rust toolchain](https://rustup.rs), and,
-on Windows, the MSVC C++ build tools. See the platform notes in
-[the Tauri prerequisites](https://tauri.app/start/prerequisites/).
+Use Node.js 24 as pinned in `.nvmrc`, a current stable Rust toolchain and the platform dependencies for Tauri. On Windows, install the MSVC C++ build tools. [Tauri prerequisites](https://tauri.app/start/prerequisites/)
 
 ```bash
-npm install
+npm ci
 npm run dev          # Vite dev server (web build) at http://localhost:5175
 npm run tauri dev    # the desktop app against the dev server
 npm run tauri build  # installers → src-tauri/target/release/bundle/
 ```
 
-The web build (`npm run dev`) uses `localStorage` instead of the file vault, but runs the
-same UI, so it is the fastest way to work on interface and logic. Anything that touches the
-real vault (file reads/writes, sync) should also be checked in `npm run tauri dev`.
+The web build (`npm run dev`) runs the same UI with browser storage. Check desktop file reads, writes and sync against a disposable vault using `npm run tauri dev`.
 
 ## Tests
 
@@ -37,6 +33,7 @@ The pure logic lives in small modules under `src/lib` so it can be tested withou
 
 ```bash
 npm test          # unit tests (Vitest)
+npx playwright install chromium
 npm run test:e2e  # end-to-end smoke test (Playwright, against the web build)
 npm run build     # production build must stay green
 ```

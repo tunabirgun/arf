@@ -290,11 +290,11 @@ export class TauriBackend {
   }
   // binary attachments (reference PDFs/EPUBs) live under attachments/ in the vault. The note
   // loader only reads .md, so these travel with the folder without ever being parsed as notes.
-  async saveBinary(relPath, data) {
+  async saveBinary(relPath, data, options) {
     const abs = this.join(this.root, relPath);
     const dir = abs.slice(0, abs.lastIndexOf('/'));
     try { await this.fs.mkdir(dir, { recursive: true }); } catch (e) {}
-    await this.fs.writeFile(abs, data);
+    await this.fs.writeFile(abs, data, options);
     return relPath;
   }
   async readBinary(relPath) {

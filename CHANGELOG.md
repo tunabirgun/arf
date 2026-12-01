@@ -1,10 +1,12 @@
 # Changelog
 
-All notable changes to Arf are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and Arf uses
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each released version
-below matches a `v*` git tag and a GitHub Release; the release notes are generated
-from the matching section of this file.
+Release notes are drawn from the section for each version.
+
+## [3.0.1] - 2026-12-01
+
+- New notes open with the title selected. Type a title and press Enter to start writing.
+- Checklists now end cleanly on an empty item. Enter leaves list-like text inside code blocks alone, and list formatting stops at the last selected line.
+- Desktop workspace backups now carry attached reference files. Restoring a backup preserves files with the same name, and exports report missing attachments.
 
 ## [3.0.0] - 2026-11-26
 

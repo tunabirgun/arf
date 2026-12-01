@@ -21,7 +21,10 @@
     var here = location.pathname.split('/').pop() || 'index.html';
     document.querySelectorAll('.topbar nav a').forEach(function (a) {
       var href = a.getAttribute('href');
-      if (href === here || (here === '' && href === 'index.html')) a.classList.add('on');
+      if (href === here) {
+        a.classList.add('on');
+        a.setAttribute('aria-current', 'page');
+      }
     });
   });
 })();

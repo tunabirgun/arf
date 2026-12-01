@@ -6,19 +6,32 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  quality:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/test.yml
+
   build:
+    needs: quality
+    if: ${{ !cancelled() && (github.ref_type != 'tag' || needs.quality.result == 'success') }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest        # universal: Apple Silicon + Intel
+          - platform: macos-latest
+            package: macos
             args: '--target universal-apple-darwin'
           - platform: ubuntu-22.04
+            package: linux
             args: ''
           - platform: windows-latest
+            package: windows
             args: ''
     runs-on: ${{ matrix.platform }}
     steps:
@@ -29,10 +42,38 @@ jobs:
         with:
           node-version-file: .nvmrc
 
+      - name: Check release version
+        shell: bash
+        run: |
+          version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match app version $version." >&2
+            exit 1
+          fi
+
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.package == 'macos' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Remap Rust source paths
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { appendFileSync } from 'node:fs';
+          import { homedir } from 'node:os';
+          import { join, resolve } from 'node:path';
+
+          const cargoHome = resolve(process.env.CARGO_HOME ?? join(homedir(), '.cargo'));
+          const sysroot = execFileSync('rustc', ['--print', 'sysroot'], { encoding: 'utf8' }).trim();
+          const flags = [
+            `--remap-path-prefix=${process.cwd()}=/source`,
+            `--remap-path-prefix=${cargoHome}=/cargo`,
+            `--remap-path-prefix=${sysroot}=/toolchain`,
+          ];
+          appendFileSync(process.env.GITHUB_ENV, `CARGO_ENCODED_RUSTFLAGS=${flags.join('\x1f')}\n`);
+          NODE
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -40,80 +81,172 @@ jobs:
           workspaces: './src-tauri -> target'
 
       - name: Install Linux dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.package == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
 
       - name: Install frontend dependencies
         run: npm ci
 
-      # Build the release body from the CHANGELOG section for this tag, so the notes always
-      # match the version instead of a hardcoded block that goes stale every release.
-      - name: Release notes from CHANGELOG
-        id: notes
+      - name: Build desktop bundles
+        uses: tauri-apps/tauri-action@v0
+        with:
+          args: ${{ matrix.args }} -- --locked
+
+      - name: Test native vault filesystem
+        if: github.ref_type == 'tag' && matrix.package == 'windows'
+        run: cargo test --locked --release --lib --manifest-path src-tauri/Cargo.toml
+
+      - name: Stage release assets
+        shell: bash
+        env:
+          PACKAGE_PLATFORM: ${{ matrix.package }}
+        run: |
+          version=$(node -p 'require("./src-tauri/tauri.conf.json").version')
+          bundle=src-tauri/target/release/bundle
+          mkdir release-assets
+          case "$PACKAGE_PLATFORM" in
+            macos)
+              bundle=src-tauri/target/universal-apple-darwin/release/bundle
+              cp "$bundle/dmg/Arf_${version}_universal.dmg" release-assets/
+              COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --uname root --gname wheel \
+                -czf release-assets/Arf_universal.app.tar.gz -C "$bundle/macos" Arf.app
+              ;;
+            linux)
+              cp "$bundle/deb/Arf_${version}_amd64.deb" \
+                "$bundle/appimage/Arf_${version}_amd64.AppImage" release-assets/
+              ;;
+            windows)
+              cp "$bundle/nsis/Arf_${version}_x64-setup.exe" release-assets/
+              ;;
+          esac
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.package }}
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download desktop packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+
+      - name: Verify package inventory and create checksums
         shell: bash
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          {
-            echo 'body<<CHANGELOG_EOF'
-            awk -v hdr="## [$VERSION]" '
-              index($0, hdr)==1 {flag=1; next}
-              flag && substr($0,1,4)=="## [" {exit}
-              flag {print}
-            ' CHANGELOG.md
-            echo ''
-            echo '---'
-            echo ''
-            echo '**Installing** — these builds are unsigned (no paid certificate yet):'
-            echo '- **Windows** — SmartScreen may warn: *More info → Run anyway*.'
-            echo '- **macOS** — open the app once, dismiss the warning, then allow it under *System Settings → Privacy & Security → Open Anyway*.'
-            echo '- **Linux** — the `.AppImage` is portable: `chmod +x` and run.'
-            echo '- **Verify (optional)** — every asset is listed in [`SHA256SUMS.txt`](https://github.com/tunabirgun/arf/releases/download/${{ github.ref_name }}/SHA256SUMS.txt), signed with the [release key](https://github.com/tunabirgun/arf/blob/master/RELEASE_SIGNING_KEY.asc): `gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt`'
-            echo ''
-            echo 'Free and open source. Read the source, not the privacy policy.'
-            echo 'CHANGELOG_EOF'
-          } >> "$GITHUB_OUTPUT"
+          version=${GITHUB_REF_NAME#v}
+          cd release-assets
+          expected=(
+            "release-linux/Arf_${version}_amd64.AppImage"
+            "release-linux/Arf_${version}_amd64.deb"
+            "release-macos/Arf_${version}_universal.dmg"
+            release-macos/Arf_universal.app.tar.gz
+            "release-windows/Arf_${version}_x64-setup.exe"
+          )
+          find . -mindepth 1 ! -type d -printf '%P\n' | LC_ALL=C sort > "$RUNNER_TEMP/actual-files.txt"
+          printf '%s\n' "${expected[@]}" | LC_ALL=C sort | diff - "$RUNNER_TEMP/actual-files.txt"
+          mkdir verified
+          for file in "${expected[@]}"; do
+            test -f "$file"
+            test ! -L "$file"
+            test -s "$file"
+            cp "$file" verified/
+          done
+          cd verified
+          sha256sum -- * > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
 
-      - name: Build & release (Tauri)
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Arf ${{ github.ref_name }}'
-          releaseBody: ${{ steps.notes.outputs.body }}
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
-
-  # Once every platform's assets are on the release, publish a signed manifest of them:
-  # SHA256SUMS.txt + a detached GPG signature made with the key in RELEASE_SIGNING_KEY.asc.
-  checksums:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download release assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare release notes
+        shell: bash
         run: |
-          gh release download '${{ github.ref_name }}' --repo '${{ github.repository }}' --dir assets
-          rm -f assets/SHA256SUMS.txt assets/SHA256SUMS.txt.asc
+          version=${GITHUB_REF_NAME#v}
+          awk -v header="## [$version]" '
+            $0 == header || index($0, header " ") == 1 { found=1; next }
+            found && /^## \[/ { exit }
+            found { print; if ($0 ~ /[^[:space:]]/) has_body=1 }
+            END { if (!has_body) exit 1 }
+          ' CHANGELOG.md > release-notes.md
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          cat >> release-notes.md <<EOF
 
-      - name: Checksum and sign
+          **Install**
+
+          - **Windows** — Run the x64 setup executable. Windows may show a SmartScreen warning because the installer has no Authenticode signature.
+          - **macOS** — Open the universal disk image and move Arf to Applications. Gatekeeper may block the first launch because the app is not notarized.
+          - **Linux** — Install the Debian package or make the AppImage executable and run it.
+
+          Import the [published release key]($base/blob/$GITHUB_REF_NAME/RELEASE_SIGNING_KEY.asc) and run \`gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt\` against the [checksum manifest]($base/releases/download/$GITHUB_REF_NAME/SHA256SUMS.txt) and [detached signature]($base/releases/download/$GITHUB_REF_NAME/SHA256SUMS.txt.asc). With the package you downloaded in the same directory, run \`sha256sum --check --ignore-missing SHA256SUMS.txt\`.
+          EOF
+
+      - name: Sign and verify checksum manifest
+        shell: bash
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          (cd assets && sha256sum *) > SHA256SUMS.txt
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          public_keyring="$GNUPGHOME/arf-release-public.gpg"
+          signer=$(gpg --batch --with-colons --show-keys RELEASE_SIGNING_KEY.asc | awk -F: '$1=="fpr" && !seen++ {print $10}')
+          gpg --batch --no-default-keyring --keyring "$public_keyring" --import RELEASE_SIGNING_KEY.asc
           printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
-          gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
-              --armor --detach-sign --output SHA256SUMS.txt.asc SHA256SUMS.txt
-          gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          cd release-assets/verified
+          printf '%s' "$GPG_PASSPHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
+            --local-user "$signer" --armor --detach-sign SHA256SUMS.txt
+          gpgv --keyring "$public_keyring" SHA256SUMS.txt.asc SHA256SUMS.txt
 
-      - name: Upload to release
+      - name: Upload and verify draft before publication
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload '${{ github.ref_name }}' SHA256SUMS.txt SHA256SUMS.txt.asc --clobber --repo '${{ github.repository }}'
+        run: |
+          tag=$GITHUB_REF_NAME
+          git fetch --no-tags origin "refs/tags/$tag"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$(git rev-parse HEAD)"
+          release=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -ce --arg tag "$tag" '
+            [.[][] | select(.tag_name == $tag)] |
+            if length < 2 then .[0] // {} else error("Multiple releases have this tag") end
+          ')
+          if [[ $(jq -r .draft <<< "$release") == false ]]; then
+            echo "Release $tag is already published."
+            exit 0
+          fi
+          release_id=$(jq -r '.id // empty' <<< "$release")
+          if [[ -z "$release_id" ]]; then
+            gh release create "$tag" --verify-tag --draft --title "Arf $tag" --notes-file release-notes.md
+            release_id=$(gh release view "$tag" --json databaseId --jq .databaseId)
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" | jq -e '.draft == true' > /dev/null
+          gh release upload "$tag" --clobber release-assets/verified/*
+
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
+            --jq '.[] | [.name, .state, .digest] | @tsv' | LC_ALL=C sort > uploaded-assets.txt
+          (
+            cd release-assets/verified
+            for file in *; do
+              checksum=$(sha256sum -- "$file")
+              printf '%s\tuploaded\tsha256:%s\n' "$file" "${checksum%% *}"
+            done
+          ) | LC_ALL=C sort > verified-assets.txt
+          if ! cmp -s verified-assets.txt uploaded-assets.txt; then
+            echo 'The uploaded files or their digests differ from the verified release assets.' >&2
+            exit 1
+          fi
+          git fetch --no-tags origin "refs/tags/$tag"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$(git rev-parse HEAD)"
+          gh release edit "$tag" --verify-tag --draft=false --title "Arf $tag" --notes-file release-notes.md

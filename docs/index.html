@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Arf — Documentation</title>
-<meta name="description" content="Arf is a second brain for scientists and coders: notes, bidirectional links, a private on-device machine that suggests connections, a knowledge graph, and a universal reference Library.">
+<meta name="description" content="Write linked Markdown notes, keep references beside your drafts, and back up your vault. Download Arf for Windows, macOS or Linux.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23faf9f7'/%3E%3Ctext x='50' y='73' text-anchor='middle' font-family='Georgia,serif' font-size='74' font-weight='700' fill='%230a0a0a'%3EA%3C/text%3E%3Ccircle cx='79' cy='67' r='8' fill='%232c4a6e'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="assets/arf-docs.css">
 <script>(function(){try{var t=localStorage.getItem("arf-docs-theme");if(!t&&window.matchMedia&&matchMedia("(prefers-color-scheme: dark)").matches)t="dark";if(t)document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
 <style>
   /* swipeable tour — a minimal carousel of the app, on the overview */
   .tour{max-width:840px; margin:2.4rem auto 1.5rem;}
-  .tour:focus{outline:none;}
+  .tour:focus-visible{outline:2px solid var(--accent); outline-offset:4px;}
   .tour-vp{position:relative; overflow:hidden; border:1px solid var(--line); border-radius:12px; background:#0a0a0a; box-shadow:0 10px 30px rgba(0,0,0,.08); touch-action:pan-y;}
   .tour-track{display:flex; transition:transform .5s cubic-bezier(.22,.61,.36,1); will-change:transform;}
   .tour-track.drag{transition:none;}
@@ -36,8 +36,9 @@
   .tour-dot:focus-visible{outline:2px solid var(--accent); outline-offset:2px;}
 
   /* click-to-zoom lightbox for the tour */
-  .lb{position:fixed; inset:0; z-index:60; display:none; flex-direction:column; align-items:center; justify-content:center; padding:clamp(1rem,4vw,3rem); background:rgba(6,6,6,.9); backdrop-filter:blur(5px);}
-  .lb.open{display:flex;}
+  .lb{position:fixed; inset:0; margin:0; width:100%; height:100%; max-width:none; max-height:none; border:0; flex-direction:column; align-items:center; justify-content:center; padding:clamp(1rem,4vw,3rem); background:rgba(6,6,6,.9);}
+  .lb[open]{display:flex;}
+  .lb::backdrop{backdrop-filter:blur(5px);}
   .lb figure{margin:0; display:flex; flex-direction:column; align-items:center; max-width:100%;}
   .lb img{max-width:min(1600px,96vw); max-height:82vh; width:auto; height:auto; border:1px solid #333; border-radius:8px; box-shadow:0 30px 90px rgba(0,0,0,.6);}
   .lb figcaption{margin-top:1rem; text-align:center; max-width:64ch;}
@@ -51,6 +52,8 @@
   .lb .prev{left:clamp(.5rem,3vw,2rem);} .lb .next{right:clamp(.5rem,3vw,2rem);}
   .lb .arrow:focus-visible, .lb .x:focus-visible{outline:2px solid #7fa8c9; outline-offset:2px;}
   @media(max-width:640px){ .lb .arrow{width:40px; height:40px; font-size:19px;} }
+  @media(prefers-reduced-motion:reduce){ .tour-track, .tour-dot, .tour-arrow{transition:none;} }
+  #first-note{scroll-margin-top:6rem;}
 </style>
 </head>
 <body>
@@ -72,19 +75,11 @@
 
 <main>
   <section class="hero">
-    <div class="wordmark">Arf<span class="dot">.</span></div>
-    <div class="tagline">A second brain for people who think for a living.</div>
-    <p class="sub">Capture a thought where it happens. Let the connections you never noticed find their way back to you.</p>
+    <h1 class="wordmark">Arf<span class="dot" aria-hidden="true">.</span></h1>
+    <div class="tagline">A desktop notebook for linked Markdown files.</div>
+    <p class="sub">Read a paper beside your draft. Link your notes and explore those connections in the graph.</p>
     <a class="cta" href="https://github.com/tunabirgun/arf/releases/latest">Download Arf →</a>
-    <span class="ctasub">A desktop app for Windows, macOS, and Linux. No account — your notes stay on your device. Free and open source — <a href="https://github.com/tunabirgun/arf">read the source</a>.</span>
-  </section>
-
-  <section class="teaser" aria-label="Arf teaser" style="margin:2.4rem 0;">
-    <div style="position:relative;width:100%;max-width:820px;margin:0 auto;aspect-ratio:16/9;">
-      <iframe style="position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:12px;box-shadow:0 6px 30px rgba(0,0,0,.14);"
-        src="https://www.youtube-nocookie.com/embed/0ClY352euog" title="Arf — a teaser"
-        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen loading="lazy"></iframe>
-    </div>
+    <span class="ctasub">Windows, macOS and Linux · <a href="#first-note">Write your first note</a> · <a href="https://www.youtube.com/watch?v=0ClY352euog">Watch the film</a> · <a href="https://github.com/tunabirgun/arf/blob/master/CHANGELOG.md">Changelog</a></span>
   </section>
 
   <section class="tour" aria-roledescription="carousel" aria-label="A tour of Arf" tabindex="0">
@@ -101,13 +96,18 @@
       <button class="tour-arrow tprev" id="tourPrev" type="button" aria-label="Previous">‹</button>
       <button class="tour-arrow tnext" id="tourNext" type="button" aria-label="Next">›</button>
     </div>
-    <p class="tour-cap" id="tourCap"><b></b><span></span></p>
-    <div class="tour-dots" id="tourDots" role="tablist" aria-label="Choose a slide"></div>
+    <p class="tour-cap" id="tourCap" aria-live="polite"><b></b><span></span></p>
+    <button class="toggle" style="display:block;margin:auto" id="tourZoom" type="button" aria-haspopup="dialog">Enlarge screenshot</button>
+    <div class="tour-dots" id="tourDots" role="group" aria-label="Choose a slide"></div>
   </section>
 
-  <p>Arf is a note-taking tool for scientists, researchers, and coders. You write notes on papers, books, and concepts; you link them; and a small machine that runs entirely on your own computer watches for ideas that belong together and quietly points them out. The result is meant to help you distill insights you could not see when the thoughts were scattered.</p>
-
-  <p>Three commitments shape everything else. The first is that your notes are <strong>plain files you own</strong> — a folder of Markdown you can copy to a USB stick, keep in a synced folder, push to GitHub, or read in any editor forty years from now. The second is that the machine is <strong>private</strong>: the model runs on your device, and your text never leaves it. The third is that Arf is <strong>open</strong> — free and <a href="https://github.com/tunabirgun/arf/blob/master/LICENSE" target="_blank" rel="noopener">MIT-licensed</a>, its <a href="https://github.com/tunabirgun/arf" target="_blank" rel="noopener">source</a> there to read, so the first two are claims you can verify rather than trust.</p>
+  <h2 id="first-note">Write your first note</h2>
+  <ol>
+    <li>Install Arf and choose a vault folder. An empty folder starts a new notebook.</li>
+    <li>Select <strong>New</strong>, give the note a title and start writing. Switch to <strong>Read</strong> to see the formatted page.</li>
+    <li>Type <code>[[Another note]]</code> in Write mode. In Read mode, follow the link to open that note or create it.</li>
+  </ol>
+  <p>Use <kbd>Ctrl+K</kbd> (<kbd>⌘K</kbd> on macOS) to find a note again. If you already have a notebook, open <strong>Settings → Import and export</strong> to bring in Markdown files, a folder or a ZIP archive.</p>
 
   <div class="cardnav">
     <a href="writing.html"><span class="t">Writing &amp; reading</span><span class="d">A calm Markdown editor — write the syntax by hand or format from the toolbar without it. Focus mode, code, and equations.</span></a>
@@ -119,16 +119,13 @@
   </div>
 
   <h2>The name</h2>
-  <p>Arf is named after <strong><a href="https://en.wikipedia.org/wiki/Cahit_Arf" target="_blank" rel="noopener">Cahit Arf</a></strong> (1910–1997), the Turkish mathematician. His best-known idea, the <a href="https://en.wikipedia.org/wiki/Arf_invariant" target="_blank" rel="noopener">Arf invariant</a>, reduces a complicated object to a single bit — connected, or not. That spirit runs through the tool: the quiet question behind a second brain is always whether a thought has found its place yet. Every note in Arf wears a small mark for exactly that, a filled dot once it is linked and a hollow one while it stands alone.</p>
+  <p>Arf takes its name from the Turkish mathematician <a href="https://en.wikipedia.org/wiki/Cahit_Arf">Cahit Arf</a>.</p>
 
 
   <div class="note"><span class="nlabel">Runs on your device</span><p>Your notes, the graph, and the suggestions all run on your own computer. There is no account and no Arf server, and your note text never leaves your device. The optional suggestion models are downloaded from Hugging Face only when you turn them on; see <a href="machine.html">The Machine</a> for what is downloaded and from where.</p></div>
 
   <h2>Get Arf</h2>
   <p>Arf is a desktop app. Download the installer for your system from the <a href="https://github.com/tunabirgun/arf/releases/latest">releases page</a> — an <span class="mono">.exe</span> for Windows, a <span class="mono">.dmg</span> for macOS, an <span class="mono">.AppImage</span> or <span class="mono">.deb</span> for Linux. At first launch Arf asks you to choose the folder that will hold your notes; that folder is the vault. There is no account to create.</p>
-
-  <h2>Where to start</h2>
-  <p>Read <a href="writing.html">Writing &amp; reading</a> to see how a note is made, then <a href="linking.html">Links &amp; the graph</a> for how notes become a network. <a href="machine.html">The Machine</a> explains the private suggestion layer, and <a href="data.html">Your data</a> covers the part that matters most: that the whole thing is yours to keep.</p>
 
   <div class="pager">
     <span></span>
@@ -137,13 +134,13 @@
 </main>
 
 <footer class="site">Arf — a second brain for scientists, researchers, coders, and nerds. · <a href="index.html">Documentation</a></footer>
-<div class="lb" id="tourLb" role="dialog" aria-modal="true" aria-label="Enlarged view">
+<dialog class="lb" id="tourLb" aria-label="Enlarged screenshot">
   <span class="count" id="lbC"></span>
   <button class="x" id="lbX" type="button" aria-label="Close">✕</button>
   <button class="arrow prev" id="lbP" type="button" aria-label="Previous">‹</button>
-  <figure><img id="lbImg" src="" alt=""><figcaption><span class="t" id="lbT"></span><span class="d" id="lbD"></span></figcaption></figure>
+  <figure><img id="lbImg" alt=""><figcaption><span class="t" id="lbT"></span><span class="d" id="lbD"></span></figcaption></figure>
   <button class="arrow next" id="lbN" type="button" aria-label="Next">›</button>
-</div>
+</dialog>
 <script src="assets/theme.js"></script>
 <script>
 (function(){
@@ -163,7 +160,7 @@
   if(!track||!vp||!cap||!dotsWrap||!sec) return;
   var lb=document.getElementById('tourLb'), lbImg=document.getElementById('lbImg'),
       lbT=document.getElementById('lbT'), lbD=document.getElementById('lbD'),
-      lbC=document.getElementById('lbC'), lbOpen=false, lastFocus=null;
+      lbC=document.getElementById('lbC'), zoom=document.getElementById('tourZoom');
   var n=slides.length, i=0, dots=[];
   slides.forEach(function(s,k){
     var b=document.createElement('button'); b.className='tour-dot'; b.type='button';
@@ -176,29 +173,33 @@
     track.style.transform='translateX('+(-i*100)+'%)';
     cap.querySelector('b').textContent=slides[i].t;
     cap.querySelector('span').textContent=slides[i].d;
-    for(var k=0;k<dots.length;k++) dots[k].classList.toggle('on',k===i);
-    if(lbOpen){ var im=imgAt(i); lbImg.src=im.currentSrc||im.src; lbImg.alt=slides[i].t;
+    for(var k=0;k<dots.length;k++){
+      dots[k].classList.toggle('on',k===i);
+      dots[k].setAttribute('aria-current', k===i ? 'true' : 'false');
+      track.children[k].setAttribute('aria-hidden', String(k!==i));
+    }
+    if(lb.open){ var im=imgAt(i); lbImg.src=im.currentSrc||im.src; lbImg.alt=im.alt;
       lbT.textContent=slides[i].t; lbD.textContent=slides[i].d; lbC.textContent=(i+1)+' / '+n; }
   }
   function go(k){ i=(k%n+n)%n; render(); }
   document.getElementById('tourPrev').addEventListener('click',function(){ go(i-1); });
   document.getElementById('tourNext').addEventListener('click',function(){ go(i+1); });
   // click-to-zoom lightbox
-  function openLb(){ if(lbOpen)return; lbOpen=true; lastFocus=document.activeElement; lb.classList.add('open'); document.documentElement.style.overflow='hidden'; render(); document.getElementById('lbN').focus(); }
-  function closeLb(){ lbOpen=false; lb.classList.remove('open'); document.documentElement.style.overflow=''; if(lastFocus&&lastFocus.focus)lastFocus.focus(); }
-  document.getElementById('lbX').addEventListener('click',closeLb);
+  function openLb(){ if(lb.open)return; lb.showModal(); document.documentElement.style.overflow='hidden'; render(); }
+  zoom.addEventListener('click',openLb);
+  lb.addEventListener('close',function(){ document.documentElement.style.overflow=''; zoom.focus({preventScroll:true}); });
+  document.getElementById('lbX').addEventListener('click',function(){ lb.close(); });
   document.getElementById('lbP').addEventListener('click',function(){ go(i-1); });
   document.getElementById('lbN').addEventListener('click',function(){ go(i+1); });
-  lb.addEventListener('click',function(e){ if(e.target===lb) closeLb(); });
+  lb.addEventListener('click',function(e){ if(e.target===lb) lb.close(); });
   sec.addEventListener('keydown',function(e){
-    if(lbOpen) return;
+    if(lb.open) return;
     if(e.key==='ArrowLeft'){ e.preventDefault(); go(i-1); }
     else if(e.key==='ArrowRight'){ e.preventDefault(); go(i+1); }
   });
   document.addEventListener('keydown',function(e){
-    if(!lbOpen) return;
-    if(e.key==='Escape'){ closeLb(); }
-    else if(e.key==='ArrowRight'){ e.preventDefault(); go(i+1); }
+    if(!lb.open) return;
+    if(e.key==='ArrowRight'){ e.preventDefault(); go(i+1); }
     else if(e.key==='ArrowLeft'){ e.preventDefault(); go(i-1); }
   });
   // pointer swipe / drag — a small movement is a tap that zooms in
@@ -220,7 +221,7 @@
     dx=0;
   }
   window.addEventListener('pointerup',end);
-  window.addEventListener('pointercancel',end);
+  window.addEventListener('pointercancel',function(){ dragging=false; dx=0; track.classList.remove('drag'); render(); });
   vp.addEventListener('dragstart',function(e){ e.preventDefault(); });
   render();
 })();
